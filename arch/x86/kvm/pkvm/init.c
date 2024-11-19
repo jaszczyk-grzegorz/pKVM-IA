@@ -3,6 +3,7 @@
 #include <asm/fpu/xstate.h>
 #include <asm/kvm_pkvm.h>
 #include "../cpuid.h"
+#include "debug.h"
 #include "early_alloc.h"
 #include "fpu.h"
 #include "init.h"
@@ -207,6 +208,14 @@ static int create_host_mmu(const struct pkvm_mem_info infos[], int nr_infos,
 		if (ret)
 			return ret;
 #endif
+	}
+
+	if (pvmfw_present) {
+		ret = pkvm_host_donate_hyp_raw(pvmfw_base, pvmfw_size);
+		if (ret) {
+			pkvm_err("%s: failed to protect pvmfw memory\n", __func__);
+			return ret;
+		}
 	}
 
 	return 0;

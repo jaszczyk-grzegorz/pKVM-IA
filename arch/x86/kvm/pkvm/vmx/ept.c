@@ -351,6 +351,11 @@ int pkvm_host_ept_finalize(struct pkvm_pgtable *pgt)
 	return 0;
 }
 
+static bool is_pvmfw_memory(unsigned long pa)
+{
+	return pvmfw_present && pa >= pvmfw_base && pa < pvmfw_base + pvmfw_size;
+}
+
 int pkvm_handle_host_ept_violation(void)
 {
 	struct range range, cur;
@@ -365,7 +370,7 @@ int pkvm_handle_host_ept_violation(void)
 	 * EPT when initialize, except for the MMIO in the high-end address.
 	 * Handle the MMIO only.
 	 */
-	if (pkvm_find_addr_range(gpa, &range)) {
+	if (pkvm_find_addr_range(gpa, &range) || is_pvmfw_memory(gpa)) {
 		pkvm_err("Host access to protected memory at 0x%lx\n", gpa);
 		return ret;
 	}

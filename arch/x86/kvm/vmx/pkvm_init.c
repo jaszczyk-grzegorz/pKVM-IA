@@ -25,9 +25,9 @@ static int __init early_pkvm_relax_cpu_bugs_parse_cmdline(char *buf)
 }
 early_param("kvm-intel.pkvm_relax_cpu_bugs", early_pkvm_relax_cpu_bugs_parse_cmdline);
 
-static bool cmdline_pvmfw_present;
+bool cmdline_pvmfw_present;
 static u64 cmdline_pvmfw_base;
-static u64 cmdline_pvmfw_size;
+u64 cmdline_pvmfw_size;
 
 static int __init early_pvmfw_parse_cmdline(char *buf)
 {

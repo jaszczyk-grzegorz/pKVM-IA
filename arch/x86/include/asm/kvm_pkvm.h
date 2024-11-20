@@ -323,6 +323,9 @@ static inline void pkvm_hc_set_output(struct kvm_vcpu *vcpu, enum pkvm_hc hc,
 	}
 }
 
+extern bool cmdline_pvmfw_present;
+extern u64 cmdline_pvmfw_size;
+
 extern unsigned long pkvm_sym(page_offset_base);
 extern unsigned long pkvm_sym(phys_base);
 extern struct pkvm_hyp *pkvm_sym(pkvm_hyp);
@@ -493,6 +496,7 @@ static inline size_t pkvm_guest_initial_fpstate_size(struct kvm *kvm)
 
 	return PAGE_ALIGN(size);
 }
+int pkvm_vm_ioctl_enable_cap(struct kvm *kvm, struct kvm_enable_cap *cap);
 
 #ifdef __PKVM_HYP__
 
@@ -565,6 +569,8 @@ static inline size_t pkvm_guest_initial_fpstate_size(struct kvm *kvm)
 
 static inline bool pkvm_is_protected_vm(struct kvm *kvm) { return false; }
 static inline bool pkvm_is_protected_vcpu(struct kvm_vcpu *vcpu) { return false; }
+static inline int pkvm_vm_ioctl_enable_cap(struct kvm *kvm, struct kvm_enable_cap *cap)
+{ return -EINVAL; }
 
 #endif /* CONFIG_PKVM_X86 */
 

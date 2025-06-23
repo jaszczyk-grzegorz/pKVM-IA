@@ -1528,10 +1528,44 @@ static bool pkvm_has_wbinvd_exit(void)
 	return kvm_x86_call(has_wbinvd_exit)();
 }
 
+static bool gpa_range_overlaps_pvmfw(struct kvm *kvm, u64 gpa_start, u64 gpa_end,
+				     u64 *gpa_offset, u64 *pvmfw_offset, u64 *size)
+{
+	struct kvm_pkvm_vm *pkvm = &kvm->arch.pkvm;
+	u64 pvmfw_load_end;
+	u64 start, end;
+
+	if (!pkvm_vm_has_pvmfw(kvm))
+		return false;
+
+	pvmfw_load_end = pkvm->pvmfw_load_addr + pvmfw_size;
+
+	start = max(gpa_start, pkvm->pvmfw_load_addr);
+	end = min(gpa_end, pvmfw_load_end);
+
+	if (end <= start)
+		return false;
+
+	*gpa_offset = start - gpa_start;
+	*pvmfw_offset = start - pkvm->pvmfw_load_addr;
+	*size = end - start;
+	return true;
+}
+
+static void load_pvmfw(struct kvm *kvm, u64 phys, u64 offset, u64 size)
+{
+	BUG_ON(!pkvm_is_protected_vm(kvm));
+	BUG_ON(offset + size > pvmfw_size);
+
+	memcpy(__pkvm_va(phys), __pkvm_va(pvmfw_base + offset), size);
+}
+
 static int pkvm_vm_mmu_map(unsigned long gpa, unsigned long hpa,
 			   unsigned long size, bool writable)
 {
 	struct kvm_vcpu *vcpu = this_cpu_read(cur_guest_vcpu);
+	struct kvm *kvm = vcpu->kvm;
+	u64 gpa_offset, pvmfw_offset, load_size;
 	int ret;
 
 	if (!vcpu)
@@ -1549,6 +1583,10 @@ static int pkvm_vm_mmu_map(unsigned long gpa, unsigned long hpa,
 	} else {
 		ret = pkvm_host_share_guest(vcpu, gpa, hpa, size, writable);
 	}
+
+	if (!ret && gpa_range_overlaps_pvmfw(kvm, gpa, gpa + size,
+					     &gpa_offset, &pvmfw_offset, &load_size))
+		load_pvmfw(kvm, hpa + gpa_offset, pvmfw_offset, load_size);
 
 	return ret;
 }

@@ -922,6 +922,52 @@ void pkvm_guest_mmu_free_memcache(struct pkvm_vcpu *pkvm_vcpu)
 }
 
 /**
+ * pkvm_host_donate_hyp_raw() - Donate mem pages from host to hyp bypassing checks.
+ * @phys:	Physical address of the memory region to donate.
+ * @size:	Size of the memory region to donate.
+ *
+ * This function is a variant of pkvm_host_donate_hyp() specifically bypassing
+ * some checks and can be used e.g. for reserved memory regions (like pvmfw)
+ * that may not be tracked as standard "System RAM" (causing is_memory_range()
+ * checks to fail).
+ *
+ * It unconditionally transfers ownership of the memory pages in range
+ * [@phys, @phys + @size) from the host to the hypervisor by updating the
+ * host page table (setting owner to PKVM_ID_HYP), bypassing
+ * check_host_mem_pgstate validation and setting the internal page state to
+ * PKVM_PAGE_NONE.
+ *
+ * Context: Caller must ensure @phys and @size are valid and properly aligned.
+ * Returns: 0 on success, or a negative error code on failure.
+ */
+int pkvm_host_donate_hyp_raw(unsigned long phys, unsigned long size)
+{
+	int ret;
+
+	if (!PAGE_ALIGNED(phys) || !PAGE_ALIGNED(size) || size == 0)
+		return -EINVAL;
+
+	pkvm_host_mmu_lock();
+
+	/* The vaddr == phys for the host MMU. */
+	ret = pkvm_pgtable_set_owner(&host_mmu, phys, size, PKVM_ID_HYP);
+	/*
+	 * pkvm_pgtable_set_owner() shouldn't fail here unless there is a bug.
+	 * Furthermore, if it fails, it means some (maybe not all) pages in the
+	 * range remain mapped in the host mmu, whereas their state will be
+	 * changed to PKVM_PAGE_NONE below, causing an inconsistency between the
+	 * page state and the mapping, which may lead to unexpected behavior. So
+	 * panic if it fails.
+	 */
+	BUG_ON(ret);
+
+	set_host_mem_pgstate(phys, size, PKVM_PAGE_NONE);
+	pkvm_host_mmu_unlock();
+
+	return ret;
+}
+
+/**
  * pkvm_host_donate_hyp() - Donate memory pages from host to hypervisor.
  * @phys:	Physical address of the memory region to donate.
  * @size:	Size of the memory region to donate.

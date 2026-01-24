@@ -667,6 +667,7 @@ static bool pkvm_has_emulated_msr(struct kvm *kvm, u32 index)
 
 static int pkvm_vm_init(struct kvm *kvm)
 {
+	struct kvm_pkvm_vm *pkvm = &kvm->arch.pkvm;
 	void *pkvm_vm, *pgd;
 	int ret;
 
@@ -678,6 +679,8 @@ static int pkvm_vm_init(struct kvm *kvm)
 	ret = vmx_vm_init(kvm);
 	if (ret)
 		return ret;
+
+	mutex_init(&pkvm->finalized_lock);
 
 	pkvm_vm = alloc_pages_exact(PKVM_VMX_VM_SIZE, GFP_KERNEL_ACCOUNT);
 	if (!pkvm_vm)
@@ -2018,11 +2021,21 @@ bool pkvm_interrupt_blocked(struct kvm_vcpu *vcpu)
 
 static int pkvm_vm_ioctl_set_fw_gpa(struct kvm *kvm, u64 gpa)
 {
+	struct kvm_pkvm_vm *pkvm = &kvm->arch.pkvm;
+	int ret = 0;
+
 	if (!cmdline_pvmfw_present)
 		return -EINVAL;
 
-	smp_store_release(&kvm->arch.pkvm.pvmfw_load_addr, gpa);
-	return 0;
+	mutex_lock(&pkvm->finalized_lock);
+	if (pkvm->finalized) {
+		ret = -EBUSY;
+		goto out;
+	}
+	pkvm->pvmfw_load_addr = gpa;
+out:
+	mutex_unlock(&pkvm->finalized_lock);
+	return ret;
 }
 
 static int pkvm_vm_ioctl_info(struct kvm *kvm,

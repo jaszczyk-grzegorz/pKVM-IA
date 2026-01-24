@@ -336,7 +336,7 @@ static int pkvm_vm_finalize(int vm_handle)
 	struct kvm *kvm, *shared_kvm;
 	struct pkvm_vm *pkvm_vm;
 	u64 pvmfw_load_addr;
-	int ret = 0;
+	int ret = 0, i;
 
 	pkvm_vm = pkvm_get_vm(vm_handle);
 	if (!pkvm_vm)
@@ -367,6 +367,20 @@ static int pkvm_vm_finalize(int vm_handle)
 	}
 
 	kvm->arch.bsp_vcpu_id = shared_kvm->arch.bsp_vcpu_id;
+
+	/*
+	 * Make sure to update pvmfw_load_addr and bsp_vcpu_id values before
+	 * updating the primary vCPU's mp_state, i.e. before allowing the
+	 * primary vCPU to run. Paired with smp_rmb() in pkvm_vcpu_run().
+	 */
+	smp_wmb();
+
+	for (i = 0; i < kvm->created_vcpus; i++) {
+		struct kvm_vcpu *vcpu = &pkvm_vm->vcpus[i]->vcpu;
+
+		if (vcpu->vcpu_id == kvm->arch.bsp_vcpu_id)
+			WRITE_ONCE(vcpu->arch.mp_state, KVM_MP_STATE_RUNNABLE);
+	}
 
 	kvm->arch.pkvm.finalized = true;
 	shared_kvm->arch.pkvm.finalized = true;
@@ -454,6 +468,7 @@ static int __vcpu_create(struct kvm *kvm, struct kvm_vcpu *vcpu, struct fpstate 
 	vcpu->arch.last_vmentry_cpu = -1;
 	vcpu->arch.regs_avail = ~0;
 	vcpu->arch.regs_dirty = ~0;
+	vcpu->arch.mp_state = KVM_MP_STATE_UNINITIALIZED;
 	vcpu->arch.pat = MSR_IA32_CR_PAT_DEFAULT;
 	if (!pkvm_is_protected_vcpu(vcpu)) {
 		vcpu->arch.mce_banks = kern_pkvm_va(pkvm_vcpu->shared_vcpu->arch.mce_banks);
@@ -1302,7 +1317,8 @@ static void update_vcpu_state_from_host(struct kvm_vcpu *vcpu)
 		 * If the host VMM boots the pVM directly, without pvmfw,
 		 * let it set the boot entry address.
 		 */
-		if (kvm_register_is_dirty(shared_vcpu, VCPU_REGS_RIP))
+		if (!pkvm_vcpu_is_pvmfw_bsp(vcpu) &&
+		    kvm_register_is_dirty(shared_vcpu, VCPU_REGS_RIP))
 			kvm_rip_write(vcpu, shared_vcpu->arch.regs[VCPU_REGS_RIP]);
 	} else if (unlikely(!kvm_vcpu_has_run(vcpu) && !kvm_vcpu_is_reset_bsp(vcpu))) {
 		/*
@@ -1370,16 +1386,34 @@ static int pkvm_vcpu_run(struct kvm_vcpu *vcpu, bool force_immediate_exit,
 {
 	int ret;
 
+	if (pkvm_is_protected_vcpu(vcpu)) {
+		if (smp_load_acquire(&vcpu->arch.mp_state) != KVM_MP_STATE_RUNNABLE)
+			return -EPERM;
+
+		if (unlikely(!kvm_vcpu_has_run(vcpu))) {
+			/*
+			 * Ensure that pvmfw_load_addr and bsp_vcpu_id (for primary vCPU)
+			 * or sipi_vector (for secondary vCPU) are read after mp_state,
+			 * so they are read with up-to-date values. Paired with smp_wmb()
+			 * in pkvm_vm_finalize() and in pkvm_start_secondary_vcpu().
+			 */
+			smp_rmb();
+
+			if (pkvm_vcpu_is_pvmfw_bsp(vcpu))
+				kvm_rip_write(vcpu, vcpu->kvm->arch.pkvm.pvmfw_load_addr);
+		}
+
+		/*
+		 * Flush predictor when switching from host VM to pVM to prevent host VM
+		 * from attacking pVM. This is not needed if switch from host VM to npVM
+		 * as host VM is in npVM's trust boundary.
+		 */
+		if (static_branch_likely(&switch_vcpu_ibpb))
+			indirect_branch_prediction_barrier();
+	}
+
 	if (unlikely(!kvm_vcpu_has_run(vcpu)))
 		pkvm_load_mmu_pgd(vcpu);
-
-	/*
-	 * Flush predictor when switching from host VM to pVM to prevent host VM
-	 * from attacking pVM. This is not needed if switch from host VM to npVM
-	 * as host VM is in npVM's trust boundary.
-	 */
-	if (static_branch_likely(&switch_vcpu_ibpb) && pkvm_is_protected_vcpu(vcpu))
-		indirect_branch_prediction_barrier();
 
 	update_vcpu_state_from_host(vcpu);
 
